@@ -2,7 +2,7 @@
 
 Leo CLI (`leo_cli.py`) is a local Python tool for reviewing Cursor operation reports and exporting structured next-task prompts to the SSD Bridge.
 
-**Runtime:** P1.9.2 · **Export pipeline:** P1.9.2
+**Runtime:** P2.0.2 · **Export pipeline:** P2.0.2
 
 ## Daily command
 
@@ -44,7 +44,7 @@ Active config path: `/Volumes/SSD/Leo/Config/leo.local.json`
 python3 leo_cli.py /cevap-status      # workflow health dashboard
 python3 leo_cli.py /cevap-artifacts   # Bridge artifact gate (read-only)
 python3 leo_cli.py /cevap-export-verify
-python3 leo_cli.py /cevap-self-test   # 138/138 deterministic tests
+python3 leo_cli.py /cevap-self-test   # 154/154 deterministic tests
 python3 leo_cli.py /cevap-version     # runtime version
 ```
 
@@ -73,6 +73,7 @@ Installs `.cursor/rules/23-auto-report-output-contract.mdc` and adds it to `.git
 - No auto commit/push
 - Manual user approval for git operations
 - Do not commit generated reports, history, backups, or secrets
+- Secret detector: real tokens/keys BLOCK; `.gitignore`/audit/doc references may WARN only
 - Old chat context is not project intent
 - APP-FABRIKA core stays separate from this local tooling repo
 

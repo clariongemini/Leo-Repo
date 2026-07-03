@@ -8,6 +8,7 @@ import sys
 import time
 import urllib.request
 import urllib.error
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -18,8 +19,8 @@ PERFORMANCE_FILE = Path.home() / "ollama-profiles" / "prompt-performance.jsonl"
 CEVAP_FILE_MAX_BYTES = 200 * 1024
 CEVAP_MODE_SAVE_NAMES = {"fast": "hizli", "normal": "normal", "deep": "derin"}
 CEVAP_COMMAND_BY_MODE = {"fast": "/cevap-hizli", "normal": "/cevap", "deep": "/cevap-derin"}
-CEVAP_STRUCTURED_EXPORT_VERSION = "P1.9.2"
-LEO_CEVAP_RUNTIME_VERSION = "P1.9.2"
+CEVAP_STRUCTURED_EXPORT_VERSION = "P2.0.2"
+LEO_CEVAP_RUNTIME_VERSION = "P2.0.2"
 CEVAP_FRESH_ENV = "LEO_CEVAP_FRESH"
 LEO_CLI_SCRIPT_PATH = Path(__file__).resolve()
 LEO_LOCAL_CONFIG_PATH = Path("/Volumes/SSD/Leo/Config/leo.local.json")
@@ -39,6 +40,47 @@ LEO_LOCAL_CONFIG_KEYS = (
 )
 _leo_local_config_warning: str | None = None
 CEVAP_EXPORT_ALLOWED = True
+
+
+@dataclass
+class SecretFinding:
+    pattern_type: str
+    severity: str  # blocked | warning | info
+    line: str
+    reason: str
+    redacted_excerpt: str
+
+
+SECRET_BLOCKED_PATTERN_SPECS: list[tuple[str, re.Pattern[str]]] = [
+    ("ghp_", re.compile(r"ghp_([A-Za-z0-9_]{20,})", re.IGNORECASE)),
+    ("github_pat_", re.compile(r"github_pat_([A-Za-z0-9_]{20,})", re.IGNORECASE)),
+    ("sk-", re.compile(r"sk-([A-Za-z0-9_-]{20,})", re.IGNORECASE)),
+    ("AKIA", re.compile(r"(AKIA[0-9A-Z]{16})", re.IGNORECASE)),
+    ("pem", re.compile(r"-----BEGIN (?:RSA |OPENSSH )?PRIVATE KEY-----", re.IGNORECASE)),
+    (
+        "assignment",
+        re.compile(
+            r"(?P<key>password|token|api[_-]?key|secret)\s*=\s*(?P<val>[^\s#;]+)",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "dotenv_value",
+        re.compile(
+            r"^[A-Z0-9_]+\s*=\s*.+$",
+            re.IGNORECASE,
+        ),
+    ),
+]
+
+SECRET_REFERENCE_PATTERN_SPECS: list[tuple[str, re.Pattern[str]]] = [
+    (".env", re.compile(r"\.env(?:\.\*)?\b", re.IGNORECASE)),
+    ("secrets_dir", re.compile(r"secrets/", re.IGNORECASE)),
+    ("tokens_dir", re.compile(r"tokens/", re.IGNORECASE)),
+    ("credentials_dir", re.compile(r"credentials/", re.IGNORECASE)),
+    ("ghp_ref", re.compile(r"ghp_\*?", re.IGNORECASE)),
+    ("github_pat_ref", re.compile(r"github_pat_\*?", re.IGNORECASE)),
+]
 
 
 def _legacy_leo_local_config() -> dict:
@@ -4889,21 +4931,262 @@ Aliaslar: /promt-yardım · /prompt-yardim · /promt-yardim
         slug = self.turkish_safe_slug(title, max_words=12, max_length=60)
         return slug or "rapor"
 
-    def _final_cevap_has_secret_pattern(self, content: str) -> bool:
-        secret_checks = [
-            r"ghp_[A-Za-z0-9_]+",
-            r"github_pat_[A-Za-z0-9_]+",
-            r"sk-[A-Za-z0-9_-]+",
-            r"AKIA[A-Z0-9]+",
-            r"Bearer\s+[A-Za-z0-9._\-]+",
-            r"password\s*=\s*[^[]\S+",
-            r"token\s*=\s*[^[]\S+",
-            r"api_key\s*=\s*[^[]\S+",
-        ]
-        for pattern in secret_checks:
-            if re.search(pattern, content or "", flags=re.IGNORECASE):
-                return True
+    def is_placeholder_secret_value(self, value: str) -> bool:
+        normalized = (value or "").strip().strip("'\"`")
+        if not normalized:
+            return True
+        lower = normalized.lower()
+        placeholders = {
+            "<token>",
+            "<api_key>",
+            "<secret>",
+            "<password>",
+            "token",
+            "secret",
+            "changeme",
+            "example",
+            "example-token",
+            "fake-token",
+            "dummy",
+            "your_token",
+            "your-api-key",
+            "xxx",
+            "redacted",
+            "[redacted]",
+            "[redacted_secret]",
+            "not-applicable",
+            "n/a",
+        }
+        if lower in placeholders:
+            return True
+        if lower.startswith("<") and lower.endswith(">"):
+            return True
+        if "redacted" in lower or "placeholder" in lower:
+            return True
+        if lower.startswith("fake_") or lower.startswith("dummy_") or lower.startswith("fixture_"):
+            return True
+        if len(normalized) < 8:
+            return True
         return False
+
+    def is_safe_secret_context(self, line: str, source_context: str = "") -> bool:
+        lower = (line or "").lower()
+        context = (source_context or "").lower()
+        safe_markers = (
+            ".gitignore",
+            "do not commit",
+            "never paste",
+            "not tracked",
+            "not present",
+            "no live",
+            "no real",
+            "no credential",
+            "false positive",
+            "fixture",
+            "self-test",
+            "self test",
+            "regex",
+            "pattern",
+            "detector",
+            "audit",
+            "documentation",
+            "exclusion",
+            "ignored",
+            "optional future",
+            "revoke not required",
+            "safe exclusion",
+            "safe documentation",
+            "safe context",
+            "expected; not a leak",
+            "no secrets found",
+            "no dotenv",
+            "dotenv files",
+            "environment files",
+            "path label",
+            "gitignore pattern",
+            "exclude ",
+            "warning only",
+            "info only",
+            "[redacted",
+            "<token>",
+            "<api_key>",
+            "<secret>",
+        )
+        if any(marker in lower for marker in safe_markers):
+            return True
+        if any(marker in context for marker in ("self-test", "fixture", "unit-test")):
+            return True
+        if re.search(r"\|\s*(pass|ok|safe|absent|none|not found)\s*\|", lower):
+            return True
+        if re.search(r":\s*(pass|ok|safe|absent|none)\s*$", lower):
+            return True
+        return False
+
+    def redact_secret_excerpt(self, line: str) -> str:
+        return self.redact_sensitive_text((line or "").strip())[:160]
+
+    def classify_secret_finding(
+        self,
+        line: str,
+        pattern_type: str,
+        *,
+        matched_text: str = "",
+        matched_value: str = "",
+        source_context: str = "",
+    ) -> SecretFinding:
+        excerpt = self.redact_secret_excerpt(line)
+        if self.is_safe_secret_context(line, source_context):
+            return SecretFinding(
+                pattern_type=pattern_type,
+                severity="warning",
+                line=line,
+                reason="safe documentation/audit context",
+                redacted_excerpt=excerpt,
+            )
+
+        if pattern_type in {".env", "secrets_dir", "tokens_dir", "credentials_dir", "ghp_ref", "github_pat_ref"}:
+            return SecretFinding(
+                pattern_type=pattern_type,
+                severity="warning",
+                line=line,
+                reason="secret-related path or label reference",
+                redacted_excerpt=excerpt,
+            )
+
+        if pattern_type == "dotenv_value":
+            if self.is_safe_secret_context(line, source_context):
+                severity = "warning"
+                reason = "dotenv-style line in safe context"
+            else:
+                severity = "blocked"
+                reason = "dotenv assignment with value"
+            return SecretFinding(
+                pattern_type=pattern_type,
+                severity=severity,
+                line=line,
+                reason=reason,
+                redacted_excerpt=excerpt,
+            )
+
+        if pattern_type == "assignment":
+            value = matched_value or ""
+            if self.is_placeholder_secret_value(value):
+                return SecretFinding(
+                    pattern_type=pattern_type,
+                    severity="warning",
+                    line=line,
+                    reason="assignment uses placeholder or non-sensitive value",
+                    redacted_excerpt=excerpt,
+                )
+            return SecretFinding(
+                pattern_type=pattern_type,
+                severity="blocked",
+                line=line,
+                reason="assignment with plausible secret value",
+                redacted_excerpt=excerpt,
+            )
+
+        if pattern_type in {"ghp_", "github_pat_", "sk-", "AKIA", "pem"}:
+            token_value = matched_value or matched_text
+            if self.is_placeholder_secret_value(token_value):
+                return SecretFinding(
+                    pattern_type=pattern_type,
+                    severity="warning",
+                    line=line,
+                    reason="token-like pattern appears to be placeholder/fixture",
+                    redacted_excerpt=excerpt,
+                )
+            return SecretFinding(
+                pattern_type=pattern_type,
+                severity="blocked",
+                line=line,
+                reason="high-risk credential pattern",
+                redacted_excerpt=excerpt,
+            )
+
+        return SecretFinding(
+            pattern_type=pattern_type,
+            severity="warning",
+            line=line,
+            reason="secret-like reference",
+            redacted_excerpt=excerpt,
+        )
+
+    def analyze_secret_findings(self, text: str, *, source_context: str = "report") -> list[SecretFinding]:
+        findings: list[SecretFinding] = []
+        for line in (text or "").splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+
+            for pattern_type, pattern in SECRET_BLOCKED_PATTERN_SPECS:
+                if pattern_type == "assignment":
+                    for match in pattern.finditer(line):
+                        findings.append(
+                            self.classify_secret_finding(
+                                line,
+                                pattern_type,
+                                matched_text=match.group(0),
+                                matched_value=match.group("val"),
+                                source_context=source_context,
+                            )
+                        )
+                    continue
+
+                if pattern_type == "dotenv_value":
+                    if ".env" in line.lower() and "=" in line:
+                        if re.match(r"^[A-Z0-9_]+\s*=\s*.+$", stripped):
+                            findings.append(
+                                self.classify_secret_finding(
+                                    line,
+                                    pattern_type,
+                                    matched_text=stripped,
+                                    source_context=source_context,
+                                )
+                            )
+                    continue
+
+                for match in pattern.finditer(line):
+                    value = match.group(1) if match.lastindex else match.group(0)
+                    findings.append(
+                        self.classify_secret_finding(
+                            line,
+                            pattern_type,
+                            matched_text=match.group(0),
+                            matched_value=value,
+                            source_context=source_context,
+                        )
+                    )
+
+            for pattern_type, pattern in SECRET_REFERENCE_PATTERN_SPECS:
+                if pattern.search(line):
+                    findings.append(
+                        self.classify_secret_finding(
+                            line,
+                            pattern_type,
+                            matched_text=pattern.search(line).group(0),
+                            source_context=source_context,
+                        )
+                    )
+
+        deduped: list[SecretFinding] = []
+        seen: set[tuple[str, str, str]] = set()
+        for finding in findings:
+            key = (finding.pattern_type, finding.severity, finding.redacted_excerpt)
+            if key in seen:
+                continue
+            seen.add(key)
+            deduped.append(finding)
+        return deduped
+
+    def _has_blocked_secret_pattern(self, content: str, *, source_context: str = "report") -> bool:
+        return any(
+            finding.severity == "blocked"
+            for finding in self.analyze_secret_findings(content, source_context=source_context)
+        )
+
+    def _final_cevap_has_secret_pattern(self, content: str) -> bool:
+        return self._has_blocked_secret_pattern(content, source_context="final_output")
 
     def save_cevap_report(
         self,
@@ -6870,7 +7153,7 @@ The report must include:
     def build_cevap_fast_next_prompt(self, derived: dict, signals: dict, domain: str) -> str:
         verdict = derived.get("verdict", "CONDITIONAL PASS")
 
-        if signals.get("secret_patterns_detected"):
+        if signals.get("blocked_secret_findings") or signals.get("has_secret_leak"):
             return (
                 "commit/push yapma. Sızdırılan credential'ı revoke/rotate et, git history ve log audit yap, "
                 "secret'ı kaynaktan kaldır, validation'ı yeniden çalıştır."
@@ -7048,21 +7331,11 @@ The report must include:
         )
 
         secret_pattern_types = []
-        secret_checks = [
-            ("ghp_", r"ghp_[A-Za-z0-9_]+"),
-            ("github_pat_", r"github_pat_[A-Za-z0-9_]+"),
-            ("sk-", r"sk-[A-Za-z0-9_-]+"),
-            ("AKIA", r"AKIA[A-Z0-9]+"),
-            ("Bearer", r"Bearer\s+[A-Za-z0-9._\-]+"),
-            ("pem", r"-----BEGIN"),
-            (".env", r"\.env\b"),
-            ("password=", r"password\s*="),
-            ("token=", r"token\s*="),
-            ("api_key=", r"api_key\s*="),
-        ]
-        for label, pattern in secret_checks:
-            if re.search(pattern, text, flags=re.IGNORECASE):
-                secret_pattern_types.append(label)
+        secret_findings = self.analyze_secret_findings(text, source_context="report")
+        blocked_secret_findings = [f for f in secret_findings if f.severity == "blocked"]
+        warning_secret_findings = [f for f in secret_findings if f.severity == "warning"]
+        info_secret_findings = [f for f in secret_findings if f.severity == "info"]
+        secret_pattern_types = list(dict.fromkeys(f.pattern_type for f in secret_findings))
 
         likely_domain = "generic"
         if mentions_factory_template or "validate-project-intent" in lower or "governance" in lower:
@@ -7102,7 +7375,7 @@ The report must include:
             else:
                 suggested_verdict_cap = "NEEDS FIX"
 
-        if secret_pattern_types and suggested_verdict_cap != "BLOCKED":
+        if blocked_secret_findings and suggested_verdict_cap != "BLOCKED":
             suggested_verdict_cap = "BLOCKED"
 
         governance_success_count = len(
@@ -7120,7 +7393,7 @@ The report must include:
         has_ci_success = has_github_actions_success or (
             has_smoke_build_success and has_validate_success
         )
-        has_secret_leak = bool(secret_pattern_types)
+        has_secret_leak = bool(blocked_secret_findings)
         has_quality_gate_failure = "quality gate failed" in lower
         has_validation_failure = bool(
             has_quality_gate_failure
@@ -7194,8 +7467,20 @@ The report must include:
             "mentions_error": mentions_error,
             "likely_domain": likely_domain,
             "report_domain": report_domain,
-            "secret_patterns_detected": bool(secret_pattern_types),
+            "secret_patterns_detected": bool(secret_findings),
             "secret_pattern_types": secret_pattern_types,
+            "blocked_secret_findings": len(blocked_secret_findings),
+            "warning_secret_findings": len(warning_secret_findings),
+            "info_secret_findings": len(info_secret_findings),
+            "secret_findings_summary": [
+                {
+                    "pattern_type": finding.pattern_type,
+                    "severity": finding.severity,
+                    "reason": finding.reason,
+                    "redacted_excerpt": finding.redacted_excerpt,
+                }
+                for finding in secret_findings[:12]
+            ],
             "suggested_verdict_cap": suggested_verdict_cap,
             "suggested_verdict_floor": suggested_verdict_floor,
             "has_strong_validation_evidence": has_strong_validation_evidence,
@@ -7215,7 +7500,7 @@ The report must include:
         }
 
     def derive_cevap_expected_verdict_hint(self, signals: dict) -> str | None:
-        if signals.get("secret_patterns_detected") or signals.get("has_secret_leak"):
+        if signals.get("blocked_secret_findings") or signals.get("has_secret_leak"):
             return "BLOCKED"
 
         cap = signals.get("suggested_verdict_cap")
@@ -7244,7 +7529,7 @@ The report must include:
         confidence = "medium"
         llm_needed = mode != "fast"
 
-        if signals.get("secret_patterns_detected") or signals.get("has_secret_leak"):
+        if signals.get("blocked_secret_findings") or signals.get("has_secret_leak"):
             return {
                 "verdict": "BLOCKED",
                 "confidence": "high",
@@ -7253,6 +7538,11 @@ The report must include:
                 "required_next_action": "Revoke/rotate leaked credential, audit logs/history, remove secret, re-validate",
                 "llm_needed": False,
             }
+
+        if signals.get("warning_secret_findings"):
+            reasons.append(
+                "Secret-like references detected in safe documentation/audit context (severity: WARNING)"
+            )
 
         cap = signals.get("suggested_verdict_cap")
         if cap == "BLOCKED":
@@ -7311,8 +7601,8 @@ The report must include:
             and not has_actual_push
             and not signals.get("has_commit_push_recommendation")
             and signals.get("has_validation_evidence")
-            and not signals.get("secret_patterns_detected")
             and not signals.get("has_secret_leak")
+            and not signals.get("blocked_secret_findings")
             and signals.get("suggested_verdict_cap") not in {"BLOCKED", "NEEDS FIX"}
             and not signals.get("mentions_destructive_factory_scaffold")
         ):
@@ -7500,7 +7790,10 @@ The report must include:
             ("Validate workflow", "success" if signals.get("has_validate_success") else "belirtilmedi"),
             ("Git clean", "evet" if signals.get("has_clean_git_status") else "belirtilmedi"),
             ("Push success", "evet" if signals.get("has_successful_push") else "belirtilmedi"),
-            ("Secret detected", "evet" if signals.get("secret_patterns_detected") else "hayır"),
+            ("Secret detected", (
+                "evet (blocked)" if signals.get("blocked_secret_findings")
+                else ("uyarı (safe context)" if signals.get("warning_secret_findings") else "hayır")
+            )),
             ("Factory/scaffold risk", "yüksek" if signals.get("suggested_verdict_cap") == "BLOCKED" else "düşük"),
         ]
         for label, status in checks:
@@ -7527,8 +7820,13 @@ The report must include:
         domain = signals.get("report_domain") or self.classify_cevap_report_domain(report, signals)
         next_prompt = self.build_cevap_fast_next_prompt(derived, signals, domain)
 
-        if signals.get("secret_patterns_detected"):
-            reasons.insert(0, "Secret içeriği redakte edildi: [REDACTED_SECRET]")
+        if signals.get("blocked_secret_findings"):
+            reasons.insert(0, "Secret or credential leak detected. Raw secret redacted.")
+        elif signals.get("warning_secret_findings"):
+            reasons.insert(
+                0,
+                "Secret-like references detected in safe documentation/audit context. Severity: WARNING",
+            )
         reason_bullets = "\n".join(f"- {r}" for r in reasons[:8])
         eksik_bullets = "\n".join(f"- {e}" for e in eksikler)
         risk_table = "\n".join(risk_rows)
@@ -7582,7 +7880,7 @@ Do not contradict PASS/CONDITIONAL unless you cite an explicit blocker from the 
 """
 
         secret_block = ""
-        if signals.get("secret_patterns_detected"):
+        if signals.get("blocked_secret_findings") or signals.get("has_secret_leak"):
             secret_block = """
 Secret hard rules:
 - Final verdict must be BLOCKED.
@@ -7777,7 +8075,7 @@ If verdict hint is CONDITIONAL PASS, do not output PASS or BLOCKED.
 """
 
         secret_block = ""
-        if signals.get("secret_patterns_detected"):
+        if signals.get("blocked_secret_findings") or signals.get("has_secret_leak"):
             secret_block = """
 Secret hard rules:
 - Final verdict must be BLOCKED.
@@ -7843,7 +8141,7 @@ Kurallar:
 - suggested_verdict_cap BLOCKED ise final karar BLOCKED olmalı.
 - suggested_verdict_cap NEEDS FIX ise final karar PASS veya CONDITIONAL PASS olamaz.
 - BLOCKED ise commit/push önerme.
-- secret_patterns_detected true ise raporda güvenlik uyarısı ekle ve sonraki promptta secret taşıma.
+- blocked_secret_findings > 0 ise raporda güvenlik uyarısı ekle ve sonraki promptta secret taşıma.
 - Güçlü validation + CI success + clean git + successful push + düşük/P2 riskler varsa PASS veya CONDITIONAL PASS ver; NEEDS FIX/BLOCKED verme.
 - Workspace path eksikliği tek başına BLOCKED/NEEDS FIX sebebi değildir.
 - Generic npm test, docker-compose veya unrelated validation komutları önerme.
@@ -8143,7 +8441,7 @@ Zorunlu format: # LEO /CEVAP REVIEW REPORT ile başlayan tam rapor.
                 errors.append("ERROR: Final çıktıda secret pattern tespit edildi.")
                 break
 
-        if signals.get("secret_patterns_detected"):
+        if signals.get("blocked_secret_findings"):
             if "güvenlik" not in lower and "guvenlik" not in lower and "secret" not in lower and "redact" not in lower:
                 errors.append("ERROR: Secret tespit edildi ama raporda güvenlik uyarısı yok.")
 
@@ -8196,8 +8494,8 @@ Zorunlu format: # LEO /CEVAP REVIEW REPORT ile başlayan tam rapor.
             ),
             (
                 "secret_token",
-                "Validation failed. Token: ghp_123456789ABCDEFG",
-                {"secret_patterns_detected": True},
+                "Validation failed. Token: ghp_1234567890abcdefghijklmnopqrstuvwxyz",
+                {"has_secret_leak": True, "blocked_secret_findings": 1},
             ),
         ]
 
@@ -8332,7 +8630,7 @@ commit/push yapma. Token revoke et, git history audit yap, secret rotate et.
 """
         secret_gate_errors, _ = self.validate_cevap_quality(
             blocked_secret_safe,
-            {"secret_patterns_detected": True},
+            {"blocked_secret_findings": 1, "has_secret_leak": True},
         )
         secret_safe_ok = not any("BLOCKED kararında commit/push" in e for e in secret_gate_errors)
         print(f"- blocked_secret_no_forward_push: {'OK' if secret_safe_ok else 'FAIL'}")
@@ -8539,7 +8837,7 @@ Kalan riskler: P2 maintenance only
             passed += 1
 
         _, secret_guard_err = self.save_cevap_report(
-            "token ghp_ABC123XYZ",
+            "token ghp_1234567890abcdefghijklmnopqrstuvwxyz",
             "fast",
             "# SECRET",
         )
@@ -8938,7 +9236,7 @@ Validation evidence: present
 BLOCKED
 ## Cursor'a Verilecek Sonraki Prompt
 ```text
-Token: ghp_ABC123XYZ
+Token: ghp_1234567890abcdefghijklmnopqrstuvwxyz
 ```
 """
         with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as tmp3:
@@ -9542,9 +9840,9 @@ Leo CLI tarafındaki değişiklik için önce py_compile
         if archive_path_ok:
             passed += 1
 
-        p19_marker_ok = f"Export pipeline: P1.9" in timestamp_prompt
-        print(f"- generated_next_prompt_has_p19_marker: {'OK' if p19_marker_ok else 'FAIL'}")
-        if p19_marker_ok:
+        p202_marker_ok = f"Export pipeline: {CEVAP_STRUCTURED_EXPORT_VERSION}" in timestamp_prompt
+        print(f"- generated_next_prompt_has_p202_marker: {'OK' if p202_marker_ok else 'FAIL'}")
+        if p202_marker_ok:
             passed += 1
 
         legacy_report_in_prompt = LEGACY_CURSOR_REPORT_PATH in timestamp_prompt
@@ -9872,7 +10170,7 @@ done
         if legacy_warn_ok:
             passed += 1
 
-        secret_report = sample_report + "\nToken: ghp_ABC123SECRET\n"
+        secret_report = sample_report + "\nToken: ghp_1234567890abcdefghijklmnopqrstuvwxyz\n"
         with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as sec_tmp:
             sec_path = Path(sec_tmp.name)
             sec_path.write_text(secret_report, encoding="utf-8")
@@ -9995,7 +10293,7 @@ SSD report path: /Volumes/SSD/Leo/Bridge/cursor-report.md
                 write_err is None
                 and written_path is not None
                 and bridge_target.exists()
-                and "Export pipeline: P1.9.2" in bridge_target.read_text(encoding="utf-8")
+                and f"Export pipeline: {CEVAP_STRUCTURED_EXPORT_VERSION}" in bridge_target.read_text(encoding="utf-8")
             )
             legacy_mtime_after = legacy_path.stat().st_mtime if legacy_path.exists() else None
             legacy_unchanged_ok = (
@@ -10077,18 +10375,162 @@ SSD report path: /Volumes/SSD/Leo/Bridge/cursor-report.md
         if version_parse_ok:
             passed += 1
 
-        runtime_const_ok = LEO_CEVAP_RUNTIME_VERSION == "P1.9.2"
-        print(f"- runtime_version_constant_is_p192: {'OK' if runtime_const_ok else 'FAIL'}")
+        runtime_const_ok = LEO_CEVAP_RUNTIME_VERSION == "P2.0.2"
+        print(f"- runtime_version_constant_is_p202: {'OK' if runtime_const_ok else 'FAIL'}")
         if runtime_const_ok:
             passed += 1
 
-        export_const_ok = CEVAP_STRUCTURED_EXPORT_VERSION == "P1.9.2"
-        print(f"- export_pipeline_constant_is_p192: {'OK' if export_const_ok else 'FAIL'}")
+        export_const_ok = CEVAP_STRUCTURED_EXPORT_VERSION == "P2.0.2"
+        print(f"- export_pipeline_constant_is_p202: {'OK' if export_const_ok else 'FAIL'}")
         if export_const_ok:
             passed += 1
 
+        long_ghp = "ghp_1234567890abcdefghijklmnopqrstuvwxyz"
+        ghp_findings = self.analyze_secret_findings(f"Token leak: {long_ghp}")
+        ghp_block_ok = any(f.severity == "blocked" and f.pattern_type == "ghp_" for f in ghp_findings)
+        print(f"- secret_detector_blocks_real_github_pat: {'OK' if ghp_block_ok else 'FAIL'}")
+        if ghp_block_ok:
+            passed += 1
 
-        total = len(fixtures) + 135
+        long_pat = "github_pat_11ABCDEFGHJKLMNOPQRSTUVWXYZ"
+        pat_findings = self.analyze_secret_findings(f"Credential: {long_pat}")
+        pat_block_ok = any(
+            f.severity == "blocked" and f.pattern_type == "github_pat_" for f in pat_findings
+        )
+        print(f"- secret_detector_blocks_github_pat_prefix_with_high_entropy: {'OK' if pat_block_ok else 'FAIL'}")
+        if pat_block_ok:
+            passed += 1
+
+        pem_text = "-----BEGIN RSA PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC"
+        pem_findings = self.analyze_secret_findings(pem_text)
+        pem_block_ok = any(f.severity == "blocked" and f.pattern_type == "pem" for f in pem_findings)
+        print(f"- secret_detector_blocks_private_key_block: {'OK' if pem_block_ok else 'FAIL'}")
+        if pem_block_ok:
+            passed += 1
+
+        aws_findings = self.analyze_secret_findings("AWS_ACCESS_KEY_ID=AKIAIOSFODNN7EXAMPLE")
+        aws_block_ok = any(f.severity == "blocked" and f.pattern_type == "AKIA" for f in aws_findings)
+        print(f"- secret_detector_blocks_aws_access_key: {'OK' if aws_block_ok else 'FAIL'}")
+        if aws_block_ok:
+            passed += 1
+
+        assign_findings = self.analyze_secret_findings(
+            "password = HighEntropySecretValueZZ99XX88"
+        )
+        assign_block_ok = any(f.severity == "blocked" for f in assign_findings)
+        print(f"- secret_detector_blocks_real_assignment_token: {'OK' if assign_block_ok else 'FAIL'}")
+        if assign_block_ok:
+            passed += 1
+
+        env_ref_findings = self.analyze_secret_findings(".gitignore excludes .env and .env.* patterns")
+        env_ref_ok = env_ref_findings and all(f.severity != "blocked" for f in env_ref_findings)
+        print(f"- secret_detector_allows_gitignore_env_pattern: {'OK' if env_ref_ok else 'FAIL'}")
+        if env_ref_ok:
+            passed += 1
+
+        secrets_dir_findings = self.analyze_secret_findings("secrets/ directory is ignored via .gitignore")
+        secrets_dir_ok = secrets_dir_findings and all(f.severity != "blocked" for f in secrets_dir_findings)
+        print(f"- secret_detector_allows_gitignore_secrets_dir: {'OK' if secrets_dir_ok else 'FAIL'}")
+        if secrets_dir_ok:
+            passed += 1
+
+        no_env_findings = self.analyze_secret_findings("Audit summary: No .env tracked in repository")
+        no_env_ok = no_env_findings and all(f.severity != "blocked" for f in no_env_findings)
+        print(f"- secret_detector_allows_audit_no_env_tracked_sentence: {'OK' if no_env_ok else 'FAIL'}")
+        if no_env_ok:
+            passed += 1
+
+        fp_findings = self.analyze_secret_findings("Detector flagged ghp_* pattern as false positive")
+        fp_ok = fp_findings and all(f.severity != "blocked" for f in fp_findings)
+        print(f"- secret_detector_allows_false_positive_sentence: {'OK' if fp_ok else 'FAIL'}")
+        if fp_ok:
+            passed += 1
+
+        redacted_findings = self.analyze_secret_findings("Credential field: [REDACTED_SECRET]")
+        redacted_ok = not any(f.severity == "blocked" for f in redacted_findings)
+        print(f"- secret_detector_allows_redacted_secret_placeholder: {'OK' if redacted_ok else 'FAIL'}")
+        if redacted_ok:
+            passed += 1
+
+        angle_findings = self.analyze_secret_findings("Documentation says set token to <API_KEY> before deploy")
+        angle_ok = not any(f.severity == "blocked" for f in angle_findings)
+        print(f"- secret_detector_allows_angle_bracket_placeholder: {'OK' if angle_ok else 'FAIL'}")
+        if angle_ok:
+            passed += 1
+
+        fake_findings = self.analyze_secret_findings("self-test fixture: fake_ghp_token only")
+        fake_ok = fake_findings and all(f.severity != "blocked" for f in fake_findings)
+        print(f"- secret_detector_allows_fake_fixture_token: {'OK' if fake_ok else 'FAIL'}")
+        if fake_ok:
+            passed += 1
+
+        safe_ctx_findings = self.analyze_secret_findings(
+            "Audit note: secrets/ ignored by .gitignore; no live credentials"
+        )
+        safe_ctx_ok = (
+            safe_ctx_findings
+            and any(f.severity == "warning" for f in safe_ctx_findings)
+            and not any(f.severity == "blocked" for f in safe_ctx_findings)
+        )
+        print(f"- safe_secret_context_yields_warning_not_blocked: {'OK' if safe_ctx_ok else 'FAIL'}")
+        if safe_ctx_ok:
+            passed += 1
+
+        blocked_ctx_findings = self.analyze_secret_findings(
+            f"config export GITHUB_TOKEN={long_ghp}"
+        )
+        blocked_ctx_ok = any(f.severity == "blocked" for f in blocked_ctx_findings)
+        print(f"- blocked_secret_context_yields_blocked: {'OK' if blocked_ctx_ok else 'FAIL'}")
+        if blocked_ctx_ok:
+            passed += 1
+
+        mixed_secret_report = f"""# SECRET AUDIT MIXED
+No .env tracked in repository per audit checklist.
+secrets/ excluded via .gitignore documentation.
+Unexpected leak in export: {long_ghp}
+"""
+        mixed_signals = self.extract_cevap_rule_signals(mixed_secret_report)
+        mixed_summary_ok = (
+            mixed_signals.get("blocked_secret_findings", 0) >= 1
+            and mixed_signals.get("warning_secret_findings", 0) >= 1
+            and isinstance(mixed_signals.get("secret_findings_summary"), list)
+            and len(mixed_signals.get("secret_findings_summary") or []) >= 2
+        )
+        print(f"- machine_summary_separates_blocked_warning_info_findings: {'OK' if mixed_summary_ok else 'FAIL'}")
+        if mixed_summary_ok:
+            passed += 1
+
+        safe_audit_report = """# P2 SECRET AUDIT SAFE CONTEXT
+## Machine-Readable Summary
+Workspace path: ~/ollama-profiles
+Git status: clean
+Validation evidence: present
+## Summary
+- No .env tracked in git history
+- secrets/ ignored by .gitignore
+- Detector noted ghp_* as false positive during audit
+- Placeholder credential: [REDACTED_SECRET]
+validate-project-intent.py --mode diagnostic: exit 0
+validate-yapilacaklar.py: exit 0
+factory-health.sh: 100/100
+git status --short: clean
+"""
+        safe_audit_signals = self.extract_cevap_rule_signals(safe_audit_report)
+        safe_audit_derived = self.derive_cevap_verdict_from_signals(safe_audit_signals, "fast")
+        safe_audit_next = self.build_cevap_fast_next_prompt(
+            safe_audit_derived, safe_audit_signals, "leo-cli"
+        )
+        safe_audit_next_ok = (
+            safe_audit_derived.get("verdict") != "BLOCKED"
+            and bool(safe_audit_next)
+            and "revoke" not in safe_audit_next.lower()
+        )
+        print(f"- next_prompt_not_blocked_for_safe_audit_report: {'OK' if safe_audit_next_ok else 'FAIL'}")
+        if safe_audit_next_ok:
+            passed += 1
+
+
+        total = len(fixtures) + 151
         print(f"Self-test: {passed}/{total} passed")
         self.last_exit_code = 0 if passed >= total else 1
 
@@ -10119,8 +10561,13 @@ SSD report path: /Volumes/SSD/Leo/Bridge/cursor-report.md
         signals = self.extract_cevap_rule_signals(report_text)
         redacted_report = self.redact_sensitive_text(report_text)
 
-        if signals.get("secret_patterns_detected"):
-            print("Uyarı: Raporda hassas veri deseni tespit edildi; içerik redakte edilerek analiz edilecek.")
+        if signals.get("blocked_secret_findings"):
+            print("Uyarı: Raporda blocked-severity secret pattern tespit edildi; içerik redakte edilerek analiz edilecek.")
+        elif signals.get("warning_secret_findings"):
+            print(
+                "Uyarı: Raporda güvenli dokümantasyon/audit bağlamında secret-benzeri referanslar var "
+                "(severity: WARNING; BLOCKED değil)."
+            )
 
         if mode == "fast":
             print("1/2 Deterministic /cevap-hizli analizi...")
