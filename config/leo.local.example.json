@@ -1,0 +1,11 @@
+{
+  "leo_root": "/Volumes/SSD/Leo",
+  "cursor_report_path": "/Volumes/SSD/Leo/Bridge/cursor-report.md",
+  "cursor_next_prompt_path": "/Volumes/SSD/Leo/Bridge/cursor-next-prompt.md",
+  "report_archive_dir": "/Volumes/SSD/Leo/Rapor",
+  "history_file": "/Volumes/SSD/Leo/History/cevap-history.jsonl",
+  "backup_dir": "/Volumes/SSD/Leo/Backup",
+  "logs_dir": "/Volumes/SSD/Leo/Logs",
+  "templates_dir": "/Volumes/SSD/Leo/Templates",
+  "prefer_fresh_cli": true
+}

@@ -1,0 +1,103 @@
+---
+description: Auto Report Output Contract — write final Cursor operation report to SSD Bridge
+alwaysApply: true
+---
+
+# Auto Report Output Contract (Local Overlay)
+
+Her **tamamlanan** Cursor task sonunda UTF-8 Markdown operasyon raporu yaz.
+
+## Sabit çıktı yolu
+
+```txt
+/Volumes/SSD/Leo/Bridge/cursor-report.md
+```
+
+- Önceki içeriğin üzerine yaz (overwrite).
+- Leo günlük komutu: `python3 ~/ollama-profiles/leo_cli.py /cevapla`
+
+## Bu kuralın yapmaması gerekenler
+
+- Intent lock oluşturmaz
+- Scaffold/genesis başlatmaz
+- Commit/push yapmaz
+- Faz ilerletmez
+- Leo CLI'ye müdahale etmez
+
+**Eski konuşma bağlamı aktif proje niyeti değildir.**
+
+## Aktif workspace çözümleme (zorunlu)
+
+Rapor yazmadan önce **aktif proje workspace'inden** veri al. Sabit APP-FABRIKA veya başka makine yolu yazma.
+
+```bash
+pwd
+git rev-parse --show-toplevel 2>/dev/null || echo "unknown"
+git status --short 2>/dev/null || true
+```
+
+## Zorunlu rapor formatı
+
+```markdown
+# CURSOR OPERATION REPORT
+## Kısa Karar
+PASS | CONDITIONAL PASS | NEEDS FIX | BLOCKED
+
+## Machine-Readable Summary
+
+Workspace path: <pwd output>
+Git root: <git rev-parse --show-toplevel or unknown>
+Repo type: git | non-git
+Git status: clean | dirty | unknown
+Changed files: <comma-separated list or none>
+Validation evidence: present | missing
+Validation commands:
+- <command>: <result>
+SSD report path: /Volumes/SSD/Leo/Bridge/cursor-report.md
+Report write status: written | failed
+Commit status: committed | uncommitted | not-applicable
+Push status: pushed | not-pushed | not-applicable
+
+## Yapılan İşin Özeti
+- ...
+## Değişen Dosyalar
+| Dosya | Değişiklik |
+|---|---|
+## Validation Sonuçları
+| Komut / Kontrol | Sonuç | Not |
+|---|---|---|
+## Git Durumu
+\`\`\`bash
+git status --short
+\`\`\`
+## Kalan Riskler
+| Seviye | Risk | Önerilen Aksiyon |
+|---|---|---|
+## Sıradaki En Doğru Adım
+1. ...
+## Leo İçin Not
+Bu rapor /Volumes/SSD/Leo/Bridge/cursor-report.md dosyasına yazıldı.
+Kullanıcı: cd ~/ollama-profiles && python3 leo_cli.py /cevapla
+```
+
+## SSD kullanılabilirlik
+
+```bash
+test -d /Volumes/SSD && echo "SSD mounted" || echo "SSD missing"
+```
+
+SSD yoksa rapor yazılamadığını açıkça belirt; başarılı gibi davranma.
+
+## Güvenlik
+
+- Secret/token/PAT/API key yazma
+- Tespit edilirse `[REDACTED_SECRET]` kullan
+
+## Legacy dosyalar (non-authoritative)
+
+Yazma veya referans alma:
+
+- `/Volumes/SSD/cursor-report.md`
+- `/Volumes/SSD/cursor-next-prompt.md`
+
+Canonical Bridge kullan.

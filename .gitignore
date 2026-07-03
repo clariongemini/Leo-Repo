@@ -1,0 +1,49 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local env / secrets
+.env
+.env.*
+*.key
+*.pem
+*.p12
+*.mobileprovision
+secrets/
+tokens/
+credentials/
+
+# Leo local backups
+leo_cli.backup.*
+*.backup.*
+backup/
+backups/
+
+# Generated reports/history/logs
+Leo-Cevap-Reports/
+*.jsonl
+*.log
+logs/
+reports/
+history/
+
+# Ollama / model tooling (local only)
+generated-modelfiles/
+.ollama/
+models/
+model-cache/
+*.gguf
+*.safetensors
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
+
+# Temporary files
+tmp/
+temp/
+*.tmp
